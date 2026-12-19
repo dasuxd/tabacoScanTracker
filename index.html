@@ -42,6 +42,8 @@ dialog .row{display:flex;gap:8px;justify-content:flex-end;margin-top:16px;flex-w
 #vid{width:100%;aspect-ratio:3/4;object-fit:cover;background:#000;border-radius:6px;display:block}
 #cam .row{align-items:center}#cam label{display:flex;gap:6px;align-items:center}
 #cam p{margin:8px 0 0}
+[hidden]{display:none!important}
+#toast{position:fixed;left:50%;bottom:28px;transform:translateX(-50%);background:var(--acc);color:var(--acc-ink);padding:8px 16px;border-radius:20px;z-index:99;max-width:90vw;word-break:break-all}
 </style>
 </head>
 <body>
@@ -67,7 +69,7 @@ dialog .row{display:flex;gap:8px;justify-content:flex-end;margin-top:16px;flex-w
 </div>
 <div class="wrap" id="view"></div>
 
-<div class="hint" id="sa"></div>
+<div id="toast" hidden></div>
 
 <dialog id="dlg">
   <form method="dialog">
@@ -85,11 +87,10 @@ dialog .row{display:flex;gap:8px;justify-content:flex-end;margin-top:16px;flex-w
   <video id="vid" playsinline muted></video>
   <p id="cam-msg" class="hint"></p>
   <p id="cam-last" class="ok"></p>
-  <div class="row"><label><input type="checkbox" id="cont" checked> 连续扫描</label><span class="sp"></span><button id="shoot">拍照</button><button id="pic">选图</button><button class="pri" id="cam-close">关闭</button></div>
+  <div class="row"><label><input type="checkbox" id="cont"> 连续扫描（不自动返回）</label><span class="sp"></span><button id="shoot">拍照</button><button id="pic">选图</button><button class="pri" id="cam-close">关闭</button></div>
   <input type="file" id="picfile" accept="image/*" capture="environment" hidden>
 </dialog>
 
-<script src="https://s1.hdslb.com/bfs/seed/toy/app/sdk/toy-sdk.js"></script>
 <script>
 const BASE = "https://y2wm.cn/99.1000.1/";
 const API = "https://y2wm.cn/CigaretteQrcodeQuery/CodeQuery/scanCode/v1";
@@ -267,18 +268,22 @@ $("#dlg").addEventListener("close", () => {
 });
 
 // ---------- 相机扫码 ----------
-let viaToy = false, stream = null, timer = 0, detector = null, last = { t: "", at: 0 };
+let stream = null, timer = 0, busy = false, detector = null, last = { t: "", at: 0 };
+try { if ("BarcodeDetector" in window) detector = new BarcodeDetector({ formats: ["qr_code"] }); } catch (e) {}
 const cv = document.createElement("canvas"), cx = cv.getContext("2d", { willReadFrequently: true });
+const setMsg = t => { $("#cam-msg").textContent = t; };
 const loadJsQR = () => window.jsQR ? Promise.resolve() : new Promise((ok, no) => {
   const s = document.createElement("script");
   s.src = "https://cdnjs.cloudflare.com/ajax/libs/jsQR/1.4.0/jsQR.min.js";
   s.onload = ok; s.onerror = () => no(new Error("二维码识别库加载失败，请检查网络"));
   document.head.appendChild(s);
 });
-async function decodeSource(src, w, h, max = 800) {
-  if ("BarcodeDetector" in window) {
-    try { const d = detector || new BarcodeDetector({ formats: ["qr_code"] }); const r = await d.detect(src); if (r.length) return r[0].rawValue; } catch (e) {}
-  }
+function toast(msg) {
+  const t = $("#toast"); t.textContent = msg; t.hidden = false;
+  clearTimeout(toast.h); toast.h = setTimeout(() => { t.hidden = true; }, 2500);
+}
+async function decodeSource(src, w, h, max = 960) {
+  if (detector) { try { const r = await detector.detect(src); if (r.length) return r[0].rawValue; } catch (e) {} }
   if (!window.jsQR) return null;
   const k = Math.min(1, max / Math.max(w, h));
   cv.width = Math.round(w * k); cv.height = Math.round(h * k);
@@ -286,52 +291,51 @@ async function decodeSource(src, w, h, max = 800) {
   const q = jsQR(cx.getImageData(0, 0, cv.width, cv.height).data, cv.width, cv.height);
   return q ? q.data : null;
 }
-function onDecoded(text, force) {
+function onDecoded(text, bypass) {
   const now = Date.now();
-  if (!force && text === last.t && now - last.at < 3000) { last.at = now; return; }
+  if (!bypass && text === last.t && now - last.at < 3000) { last.at = now; return; }
   last = { t: text, at: now };
   addScan(text);
   if (navigator.vibrate) navigator.vibrate(60);
-  $("#cam-last").textContent = "已记录：" + extract(text);
+  toast("已记录：" + extract(text));
   if (!$("#cont").checked || !stream) closeCam();
+  else $("#cam-last").textContent = "已记录：" + extract(text);
 }
 async function tick() {
   if (!stream) return;
   const v = $("#vid");
-  if (v.readyState >= 2 && v.videoWidth) {
-    try { const t = await decodeSource(v, v.videoWidth, v.videoHeight); if (t) onDecoded(t); } catch (e) {}
+  if (!busy && v.readyState >= 2 && v.videoWidth) {
+    busy = true;
+    try { const t = await decodeSource(v, v.videoWidth, v.videoHeight); if (t && stream) onDecoded(t); } catch (e) {}
+    busy = false;
   }
-  if (stream) timer = setTimeout(tick, 150);
+  if (stream) timer = setTimeout(tick, 120);
 }
 async function openCam() {
+  last = { t: "", at: 0 };
   $("#cam-last").textContent = "";
-  $("#cam-msg").textContent = "正在打开相机…";
+  setMsg("正在打开相机…");
   $("#cam").showModal();
   try {
-    const t = getToy();
-    if (t && typeof t.requestCamera === "function") {
-      stream = await t.requestCamera({ facingMode: "environment" }); viaToy = true;
-    } else {
-      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error("当前环境不支持相机（需要 https 或本地文件）");
-      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" } }, audio: false }); viaToy = false;
-    }
-    const v = $("#vid"); v.srcObject = stream; await v.play().catch(() => {});
-    if (!("BarcodeDetector" in window)) await loadJsQR();
-    $("#cam-msg").textContent = "把二维码放进画面里";
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error("当前环境不支持相机（需要 https，或把文件保存到本地再打开）");
+    const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+    if (!$("#cam").open) { s.getTracks().forEach(t => t.stop()); return; }
+    stream = s;
+    const v = $("#vid");
+    v.muted = true; v.setAttribute("playsinline", ""); v.srcObject = s;
+    await v.play();
+    if (!detector) await loadJsQR();
+    setMsg("把二维码放进画面里，识别后自动返回");
     tick();
   } catch (e) {
     stopStream();
-    $("#cam-msg").textContent = "无法打开相机：" + (e.message || e.name) + "。可以点“拍照识别”，用系统相机拍一张。";
+    setMsg("无法使用相机：" + (e.message || e.name) + "。可以点“选图”，用系统相机拍一张。");
   }
 }
 function stopStream() {
   clearTimeout(timer);
-  const s0 = stream; stream = null; $("#vid").srcObject = null;
-  if (s0) {
-    const t = getToy();
-    if (viaToy && t && t.stopMedia) Promise.resolve(t.stopMedia(s0)).catch(() => {});
-    else s0.getTracks().forEach(x => x.stop());
-  }
+  const s = stream; stream = null; $("#vid").srcObject = null;
+  if (s) s.getTracks().forEach(t => t.stop());
 }
 function closeCam() { stopStream(); if ($("#cam").open) $("#cam").close(); }
 $("#camBtn").onclick = openCam;
@@ -339,57 +343,26 @@ $("#cam-close").onclick = closeCam;
 $("#cam").addEventListener("close", stopStream);
 $("#shoot").onclick = async () => {
   const v = $("#vid");
-  if (!stream || !v.videoWidth) { $("#cam-msg").textContent = "相机还没准备好"; return; }
-  $("#cam-msg").textContent = "识别中…";
+  if (!stream || !v.videoWidth) { setMsg("相机还没准备好"); return; }
+  setMsg("识别中…");
   try {
     await loadJsQR().catch(() => {});
     const t = await decodeSource(v, v.videoWidth, v.videoHeight, 1600);
-    if (t) { onDecoded(t); if (stream) $("#cam-msg").textContent = "把二维码放进画面里"; }
-    else $("#cam-msg").textContent = "没识别到二维码，请对准并等画面对焦后再拍。";
-  } catch (err) { $("#cam-msg").textContent = "识别失败：" + (err.message || err.name); }
+    if (t) onDecoded(t, true); else setMsg("没识别到二维码，请对准并等画面对焦后再拍。");
+  } catch (err) { setMsg("识别失败：" + (err.message || err.name)); }
 };
 $("#pic").onclick = () => $("#picfile").click();
 $("#picfile").onchange = async e => {
   const f = e.target.files[0]; e.target.value = "";
   if (!f) return;
-  $("#cam-msg").textContent = "识别中…";
+  setMsg("识别中…");
   try {
     await loadJsQR().catch(() => {});
     const bmp = await createImageBitmap(f);
-    const t = await decodeSource(bmp, bmp.width, bmp.height);
-    if (t) onDecoded(t, true); else $("#cam-msg").textContent = "没识别到二维码，请靠近一点、保持对焦后重拍。";
-  } catch (err) { $("#cam-msg").textContent = "图片识别失败：" + (err.message || err.name); }
+    const t = await decodeSource(bmp, bmp.width, bmp.height, 1600);
+    if (t) onDecoded(t, true); else setMsg("没识别到二维码，请靠近一点、保持对焦后重拍。");
+  } catch (err) { setMsg("图片识别失败：" + (err.message || err.name)); }
 };
-
-// ---------- B站 Toy 安全区 ----------
-function getToy() {
-  try { if (typeof toy !== "undefined") return toy; } catch (e) {}
-  try { return window.toy || (window.parent && window.parent.toy) || null; } catch (e) { return null; }
-}
-function applySA(st) {
-  const a = (st && st.safeArea) || {}, b = document.body.style;
-  b.paddingTop = (16 + (a.top || 0)) + "px";
-  b.paddingRight = (16 + (a.right || 0)) + "px";
-  b.paddingBottom = (16 + (a.bottom || 0)) + "px";
-  b.paddingLeft = (16 + (a.left || 0)) + "px";
-  $("#sa").textContent = `安全区：上 ${a.top || 0}　下 ${a.bottom || 0}　左 ${a.left || 0}　右 ${a.right || 0}`;
-}
-async function refreshSA() {
-  const t = getToy();
-  try { applySA(await t.getContainerState()); } catch (e) { $("#sa").textContent = "安全区读取失败：" + (e && (e.message || e.code) || e); }
-}
-function initSA(n = 0) {
-  const t = getToy();
-  if (!t || typeof t.getContainerState !== "function") {
-    if (n < 20) return setTimeout(() => initSA(n + 1), 250);
-    $("#sa").textContent = "未检测到 toy 对象，按普通网页布局";
-    return;
-  }
-  refreshSA();
-  try { t.onContainerChange(applySA); } catch (e) {}
-  window.addEventListener("resize", refreshSA);
-}
-initSA();
 loadJsQR().catch(() => {});
 
 render();
