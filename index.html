@@ -1,0 +1,398 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>烟码扫描记录</title>
+<style>
+:root{--bg:#f3f4f1;--panel:#fff;--ink:#1d2421;--mute:#6b746f;--line:#dde1dc;--acc:#1f6b4f;--acc-ink:#fff;--bad:#b3392f;--warn:#a86a00;--ok:#1f6b4f;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#141815;--panel:#1d231f;--ink:#e6ebe7;--mute:#8d9892;--line:#2c352f;--acc:#4fb98a;--acc-ink:#0d1a13;--bad:#e0705f;--warn:#e6b422;--ok:#4fb98a;color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 "Noto Sans SC","PingFang SC","Microsoft YaHei",system-ui,sans-serif;max-width:1000px;margin-inline:auto;padding:16px}
+h1{font-size:20px;margin:4px 0 12px}
+.bar{display:flex;gap:8px;flex-wrap:wrap}
+input[type=text]{flex:1;min-width:0;padding:12px;font-size:16px;border:2px solid var(--acc);border-radius:6px;background:var(--panel);color:var(--ink);font-family:ui-monospace,Consolas,monospace}
+button{font:inherit;padding:6px 12px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:6px;cursor:pointer}
+button:hover:not(:disabled){border-color:var(--acc)}
+button:disabled{opacity:.45;cursor:not-allowed}
+button.pri{background:var(--acc);color:var(--acc-ink);border-color:var(--acc)}
+button.del{color:var(--bad)}
+button:focus-visible,input:focus-visible,summary:focus-visible{outline:3px solid var(--warn);outline-offset:2px}
+.tabs{display:flex;gap:4px;margin:16px 0 0;border-bottom:1px solid var(--line)}
+.tabs button{border:0;border-bottom:3px solid transparent;border-radius:0;background:none;padding:10px 14px}
+.tabs button[aria-selected=true]{border-bottom-color:var(--acc);font-weight:700}
+.tools{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0;color:var(--mute)}
+.sp{flex:1}
+.wrap{background:var(--panel);border:1px solid var(--line);border-radius:6px}
+.t{font-variant-numeric:tabular-nums;color:var(--mute)}
+.ok{color:var(--ok)}.bad{color:var(--bad)}.warn{color:var(--warn)}
+.empty{padding:28px;text-align:center;color:var(--mute)}
+details{border-bottom:1px solid var(--line)}details:last-child{border-bottom:0}
+summary{padding:10px 12px;cursor:pointer;display:flex;gap:6px 14px;align-items:center;flex-wrap:wrap}
+.acts{display:flex;gap:6px}
+.code{font-family:ui-monospace,Consolas,monospace;font-size:14px;word-break:break-all}
+dl{margin:0;padding:4px 12px 12px;display:grid;grid-template-columns:max-content 1fr;gap:4px 16px}
+dt{color:var(--mute)}dd{margin:0;word-break:break-all}
+.cut{max-width:15em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+dialog{border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--ink);max-width:420px}
+dialog::backdrop{background:rgba(0,0,0,.5)}
+dialog .row{display:flex;gap:8px;justify-content:flex-end;margin-top:16px;flex-wrap:wrap}
+.hint{color:var(--mute);font-size:13px;margin-top:6px;display:flex;gap:16px;flex-wrap:wrap}
+#cam{width:min(94vw,440px);padding:12px}
+#vid{width:100%;aspect-ratio:3/4;object-fit:cover;background:#000;border-radius:6px;display:block}
+#cam .row{align-items:center}#cam label{display:flex;gap:6px;align-items:center}
+#cam p{margin:8px 0 0}
+</style>
+</head>
+<body>
+<h1>烟码扫描记录</h1>
+<div class="bar">
+  <input type="text" id="inp" placeholder="扫码枪扫描，或粘贴链接 / 编码后按回车" autofocus autocomplete="off">
+  <button class="pri" id="add">记录</button>
+  <button id="camBtn" aria-label="相机扫码" title="相机扫码">📷</button>
+</div>
+<div class="hint"><span>只取链接最后一段作为编码。</span><label><input type="checkbox" id="auto"> 扫描后自动验证</label></div>
+
+<div class="tabs" role="tablist">
+  <button role="tab" data-tab="scans">扫描表 <span id="c1"></span></button>
+  <button role="tab" data-tab="stock">入库表 <span id="c2"></span></button>
+  <button role="tab" data-tab="dup">去重统计 <span id="c3"></span></button>
+</div>
+
+<div class="tools">
+  <span id="tools-left"></span><span class="sp"></span>
+  <button id="exp">导出</button>
+  <button id="imp">导入</button>
+  <input type="file" id="file" accept=".json,application/json" hidden>
+</div>
+<div class="wrap" id="view"></div>
+
+<div class="hint" id="sa"></div>
+
+<dialog id="dlg">
+  <form method="dialog">
+    <b>导入数据</b>
+    <p id="dlg-info"></p>
+    <div class="row">
+      <button value="cancel">取消</button>
+      <button value="merge" class="pri">合并（按时间去重）</button>
+      <button value="replace" class="del">清空原数据后导入</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="cam">
+  <video id="vid" playsinline muted></video>
+  <p id="cam-msg" class="hint"></p>
+  <p id="cam-last" class="ok"></p>
+  <div class="row"><label><input type="checkbox" id="cont" checked> 连续扫描</label><span class="sp"></span><button id="shoot">拍照</button><button id="pic">选图</button><button class="pri" id="cam-close">关闭</button></div>
+  <input type="file" id="picfile" accept="image/*" capture="environment" hidden>
+</dialog>
+
+<script src="https://s1.hdslb.com/bfs/seed/toy/app/sdk/toy-sdk.js"></script>
+<script>
+const BASE = "https://y2wm.cn/99.1000.1/";
+const API = "https://y2wm.cn/CigaretteQrcodeQuery/CodeQuery/scanCode/v1";
+const KEY = "cig_tracker_v1", AKEY = "cig_auto";
+let db = { scans: [], stock: [] }, tab = "scans", pending = null, auto = true;
+const openSet = new Set();
+
+try { const s = localStorage.getItem(KEY); if (s) db = Object.assign(db, JSON.parse(s)); auto = localStorage.getItem(AKEY) !== "0"; } catch (e) {}
+db.scans.forEach(r => { if (r.v && r.v.s === "wait") r.v = null; });
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(db)); } catch (e) { alert("保存到本地失败，请先导出备份。"); } };
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const pad = (n, l = 2) => String(n).padStart(l, "0");
+const fmt = t => { const d = new Date(t); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${pad(d.getMilliseconds(), 3)}`; };
+const extract = s => s.trim().split(/[?#]/)[0].replace(/\/+$/, "").split("/").pop();
+const uniqueTime = list => { let t = Date.now(); while (list.some(x => x.time === t)) t++; return t; };
+const PLEASE = '<span class="warn">请点击验证</span>';
+
+function addScan(raw) {
+  const code = extract(raw);
+  if (!code) return;
+  const url = /^https?:\/\//i.test(raw.trim()) ? raw.trim().split("#")[0] : BASE + code;
+  const rec = { code, url, time: uniqueTime(db.scans), v: null };
+  db.scans.push(rec); save(); render();
+  if (auto) verify(rec);
+}
+
+async function verify(rec) {
+  rec.v = { s: "wait" }; render();
+  let fail = null, info = null;
+  try {
+    const res = await fetch(API, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ qrcode: rec.url || BASE + rec.code, clientInfo: navigator.userAgent.toLowerCase(), latitude: null, longitude: null, ip: "" })
+    });
+    let j = null;
+    try { j = await res.json(); } catch (e) {}
+    if (!res.ok) fail = `HTTP ${res.status}` + (j && j.message ? `，${j.message}` : "");
+    else if (!j) fail = "返回内容不是有效的 JSON";
+    else if (j.success === false || String(j.code) !== "200") fail = `接口返回异常：${j.message || "code=" + j.code}`;
+    else {
+      const d = j.data || {}, m = (d.codeData && d.codeData.meta) || {};
+      if (d.apiNormal === false) fail = `接口异常：${d.errorMessage || d.message || "apiNormal=false"}`;
+      else info = {
+        codeExists: d.codeExists, brandName: m.brandName, spuName: m.spuName,
+        sysName: Object.values(d.routeConfig || {}).map(x => x.sysName).filter(Boolean).join("、"),
+        note: d.errorMessage || d.message || ""
+      };
+    }
+  } catch (e) {
+    fail = "网络请求失败，多半是浏览器跨域（CORS）限制或网络不通";
+  }
+  rec.v = fail ? { s: "fail", reason: fail, at: Date.now() } : { s: "ok", info, at: Date.now() };
+  save(); render();
+}
+
+function brief(v, info, reason) {
+  if (v && v.s === "wait") return '<span class="t">验证中…</span>';
+  if (reason) return `<span class="bad">验证失败：${esc(reason)}</span>`;
+  if (!info) return PLEASE;
+  if (info.codeExists === false) return '<span class="bad">编码不存在</span>';
+  return esc([info.brandName, info.spuName].filter(Boolean).join(" ")) || '<span class="t">无品牌信息</span>';
+}
+function infoRows(info, reason) {
+  const r = (k, v) => `<dt>${k}</dt><dd>${v}</dd>`;
+  const val = (x, f) => info ? (x == null || x === "" ? '<span class="t">无</span>' : f ? f(x) : esc(x)) : PLEASE;
+  return (reason ? r("失败原因", `<span class="bad">${esc(reason)}</span>`) : "")
+    + r("编码是否存在", val(info && info.codeExists, x => x ? '<span class="ok">存在</span>' : '<span class="bad">不存在</span>'))
+    + r("品牌名", val(info && info.brandName))
+    + r("子品牌名", val(info && info.spuName))
+    + r("二维码系统", val(info && info.sysName))
+    + (info && info.note ? r("附加信息", esc(info.note)) : "");
+}
+const dOpen = k => `data-k="${k}"${openSet.has(k) ? " open" : ""}`;
+
+function render() {
+  $("#c1").textContent = db.scans.length;
+  $("#c2").textContent = db.stock.length;
+  const groups = groupStock();
+  $("#c3").textContent = groups.length;
+  document.querySelectorAll(".tabs button").forEach(b => b.setAttribute("aria-selected", b.dataset.tab === tab));
+  const v = $("#view"), tl = $("#tools-left");
+  if (tab === "scans") {
+    tl.innerHTML = `<button data-act="verifyAll">验证全部未通过的</button> <button class="del" data-act="clearScans">清空扫描表</button>`;
+    v.innerHTML = db.scans.length ? [...db.scans].reverse().map(r => {
+      const info = r.v && r.v.info, reason = r.v && r.v.s === "fail" ? r.v.reason : null;
+      const done = db.stock.some(x => x.scanTime === r.time && x.code === r.code);
+      const n = db.stock.filter(x => x.code === r.code).length;
+      return `<details ${dOpen("s" + r.time)}><summary><span class="t">${fmt(r.time)}</span><span>${brief(r.v, info, reason)}</span><span class="sp"></span>
+        <span class="acts"><button data-act="verify" data-id="${r.time}">验证</button><button class="pri" data-act="stock" data-id="${r.time}" ${done ? "disabled" : ""}>${done ? "已入库" : "入库"}</button><button class="del" data-act="delScan" data-id="${r.time}">删除</button></span></summary>
+        <dl><dt>编码</dt><dd class="code">${esc(r.code)}</dd>${infoRows(info, reason)}<dt>该编码已入库</dt><dd>${n} 次</dd></dl></details>`;
+    }).join("") : `<div class="empty">还没有扫描记录。扫一个码，或粘贴链接后按回车。</div>`;
+  } else if (tab === "stock") {
+    tl.innerHTML = `<button class="del" data-act="clearStock">清空入库表</button>`;
+    v.innerHTML = db.stock.length ? [...db.stock].reverse().map(r =>
+      `<details ${dOpen("k" + r.time)}><summary><span class="t">入库 ${fmt(r.time)}</span><span class="t">扫描 ${r.scanTime ? fmt(r.scanTime) : "—"}</span><span>${brief(null, r.info)}</span><span class="sp"></span>
+        <span class="acts"><button class="del" data-act="delStock" data-id="${r.time}">删除</button></span></summary>
+        <dl><dt>编码</dt><dd class="code">${esc(r.code)}</dd>${infoRows(r.info)}</dl></details>`).join("")
+      : `<div class="empty">入库表为空。在扫描表里点“入库”确认录入。</div>`;
+  } else {
+    tl.innerHTML = `<span>次数大于 1 的编码标红，展开查看每次入库和扫描时间。</span>`;
+    v.innerHTML = groups.length ? groups.map(g => {
+      const info = (g.items.find(i => i.info) || {}).info;
+      return `<details ${dOpen("g" + g.code)}><summary><span class="code cut">${esc(g.code)}</span><span>${brief(null, info)}</span><span class="sp"></span><b class="${g.items.length > 1 ? "bad" : ""}">${g.items.length} 次</b></summary>
+        <dl><dt>编码</dt><dd class="code">${esc(g.code)}</dd>${g.items.map((i, n) => `<dt>第 ${g.items.length - n} 次</dt><dd class="t">入库 ${fmt(i.time)}，扫描 ${i.scanTime ? fmt(i.scanTime) : "—"}</dd>`).join("")}</dl></details>`;
+    }).join("") : `<div class="empty">入库后这里会显示去重统计。</div>`;
+  }
+}
+
+function groupStock() {
+  const m = new Map();
+  db.stock.forEach(r => { if (!m.has(r.code)) m.set(r.code, []); m.get(r.code).push(r); });
+  return [...m].map(([code, items]) => ({ code, items: items.sort((a, b) => b.time - a.time) })).sort((a, b) => b.items.length - a.items.length || b.items[0].time - a.items[0].time);
+}
+
+document.addEventListener("toggle", e => {
+  const k = e.target.dataset && e.target.dataset.k;
+  if (k) e.target.open ? openSet.add(k) : openSet.delete(k);
+}, true);
+
+document.addEventListener("click", async e => {
+  const t = e.target.closest("[data-act],[data-tab]");
+  if (!t || t.disabled) return;
+  if (t.dataset.tab) { tab = t.dataset.tab; return render(); }
+  const id = Number(t.dataset.id), a = t.dataset.act;
+  const rec = db.scans.find(x => x.time === id);
+  if (a === "verify" && rec) verify(rec);
+  else if (a === "verifyAll") { for (const r of db.scans.filter(x => !x.v || x.v.s !== "ok")) await verify(r); }
+  else if (a === "stock" && rec) {
+    if (!db.stock.some(x => x.scanTime === rec.time && x.code === rec.code))
+      db.stock.push({ code: rec.code, url: rec.url, time: uniqueTime(db.stock), scanTime: rec.time, info: (rec.v && rec.v.info) || null });
+    save(); render();
+  }
+  else if (a === "delScan") { db.scans = db.scans.filter(x => x.time !== id); save(); render(); }
+  else if (a === "delStock") { db.stock = db.stock.filter(x => x.time !== id); save(); render(); }
+  else if (a === "clearScans" && confirm("确定清空扫描表？")) { db.scans = []; save(); render(); }
+  else if (a === "clearStock" && confirm("确定清空入库表？")) { db.stock = []; save(); render(); }
+});
+
+$("#add").onclick = () => { const i = $("#inp"); addScan(i.value); i.value = ""; i.focus(); };
+$("#inp").addEventListener("keydown", e => { if (e.key === "Enter") $("#add").click(); });
+$("#auto").checked = auto;
+$("#auto").onchange = e => { auto = e.target.checked; try { localStorage.setItem(AKEY, auto ? "1" : "0"); } catch (x) {} };
+
+$("#exp").onclick = () => {
+  const blob = new Blob([JSON.stringify({ app: "cig-tracker", version: 2, scans: db.scans, stock: db.stock }, null, 1)], { type: "application/json" });
+  const a = document.createElement("a"), d = new Date();
+  a.href = URL.createObjectURL(blob);
+  a.download = `烟码记录-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}.json`;
+  a.click(); URL.revokeObjectURL(a.href);
+};
+$("#imp").onclick = () => $("#file").click();
+$("#file").onchange = async e => {
+  const f = e.target.files[0]; e.target.value = "";
+  if (!f) return;
+  try {
+    const d = JSON.parse(await f.text());
+    if (!Array.isArray(d.scans) || !Array.isArray(d.stock)) throw 0;
+    pending = d;
+    $("#dlg-info").textContent = `文件包含 ${d.scans.length} 条扫描记录、${d.stock.length} 条入库记录。`;
+    $("#dlg").showModal();
+  } catch (err) { alert("文件格式不正确，请选择本工具导出的 JSON 文件。"); }
+};
+$("#dlg").addEventListener("close", () => {
+  const r = $("#dlg").returnValue;
+  if (!pending || (r !== "merge" && r !== "replace")) { pending = null; return; }
+  if (r === "replace") { db.scans = pending.scans; db.stock = pending.stock; }
+  else {
+    const merge = (cur, inc) => { const seen = new Set(cur.map(x => x.time)); inc.forEach(x => { if (!seen.has(x.time)) { cur.push(x); seen.add(x.time); } }); return cur.sort((a, b) => a.time - b.time); };
+    db.scans = merge(db.scans, pending.scans);
+    db.stock = merge(db.stock, pending.stock);
+  }
+  pending = null; save(); render();
+});
+
+// ---------- 相机扫码 ----------
+let viaToy = false, stream = null, timer = 0, detector = null, last = { t: "", at: 0 };
+const cv = document.createElement("canvas"), cx = cv.getContext("2d", { willReadFrequently: true });
+const loadJsQR = () => window.jsQR ? Promise.resolve() : new Promise((ok, no) => {
+  const s = document.createElement("script");
+  s.src = "https://cdnjs.cloudflare.com/ajax/libs/jsQR/1.4.0/jsQR.min.js";
+  s.onload = ok; s.onerror = () => no(new Error("二维码识别库加载失败，请检查网络"));
+  document.head.appendChild(s);
+});
+async function decodeSource(src, w, h, max = 800) {
+  if ("BarcodeDetector" in window) {
+    try { const d = detector || new BarcodeDetector({ formats: ["qr_code"] }); const r = await d.detect(src); if (r.length) return r[0].rawValue; } catch (e) {}
+  }
+  if (!window.jsQR) return null;
+  const k = Math.min(1, max / Math.max(w, h));
+  cv.width = Math.round(w * k); cv.height = Math.round(h * k);
+  cx.drawImage(src, 0, 0, cv.width, cv.height);
+  const q = jsQR(cx.getImageData(0, 0, cv.width, cv.height).data, cv.width, cv.height);
+  return q ? q.data : null;
+}
+function onDecoded(text, force) {
+  const now = Date.now();
+  if (!force && text === last.t && now - last.at < 3000) { last.at = now; return; }
+  last = { t: text, at: now };
+  addScan(text);
+  if (navigator.vibrate) navigator.vibrate(60);
+  $("#cam-last").textContent = "已记录：" + extract(text);
+  if (!$("#cont").checked || !stream) closeCam();
+}
+async function tick() {
+  if (!stream) return;
+  const v = $("#vid");
+  if (v.readyState >= 2 && v.videoWidth) {
+    try { const t = await decodeSource(v, v.videoWidth, v.videoHeight); if (t) onDecoded(t); } catch (e) {}
+  }
+  if (stream) timer = setTimeout(tick, 150);
+}
+async function openCam() {
+  $("#cam-last").textContent = "";
+  $("#cam-msg").textContent = "正在打开相机…";
+  $("#cam").showModal();
+  try {
+    const t = getToy();
+    if (t && typeof t.requestCamera === "function") {
+      stream = await t.requestCamera({ facingMode: "environment" }); viaToy = true;
+    } else {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error("当前环境不支持相机（需要 https 或本地文件）");
+      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" } }, audio: false }); viaToy = false;
+    }
+    const v = $("#vid"); v.srcObject = stream; await v.play().catch(() => {});
+    if (!("BarcodeDetector" in window)) await loadJsQR();
+    $("#cam-msg").textContent = "把二维码放进画面里";
+    tick();
+  } catch (e) {
+    stopStream();
+    $("#cam-msg").textContent = "无法打开相机：" + (e.message || e.name) + "。可以点“拍照识别”，用系统相机拍一张。";
+  }
+}
+function stopStream() {
+  clearTimeout(timer);
+  const s0 = stream; stream = null; $("#vid").srcObject = null;
+  if (s0) {
+    const t = getToy();
+    if (viaToy && t && t.stopMedia) Promise.resolve(t.stopMedia(s0)).catch(() => {});
+    else s0.getTracks().forEach(x => x.stop());
+  }
+}
+function closeCam() { stopStream(); if ($("#cam").open) $("#cam").close(); }
+$("#camBtn").onclick = openCam;
+$("#cam-close").onclick = closeCam;
+$("#cam").addEventListener("close", stopStream);
+$("#shoot").onclick = async () => {
+  const v = $("#vid");
+  if (!stream || !v.videoWidth) { $("#cam-msg").textContent = "相机还没准备好"; return; }
+  $("#cam-msg").textContent = "识别中…";
+  try {
+    await loadJsQR().catch(() => {});
+    const t = await decodeSource(v, v.videoWidth, v.videoHeight, 1600);
+    if (t) { onDecoded(t); if (stream) $("#cam-msg").textContent = "把二维码放进画面里"; }
+    else $("#cam-msg").textContent = "没识别到二维码，请对准并等画面对焦后再拍。";
+  } catch (err) { $("#cam-msg").textContent = "识别失败：" + (err.message || err.name); }
+};
+$("#pic").onclick = () => $("#picfile").click();
+$("#picfile").onchange = async e => {
+  const f = e.target.files[0]; e.target.value = "";
+  if (!f) return;
+  $("#cam-msg").textContent = "识别中…";
+  try {
+    await loadJsQR().catch(() => {});
+    const bmp = await createImageBitmap(f);
+    const t = await decodeSource(bmp, bmp.width, bmp.height);
+    if (t) onDecoded(t, true); else $("#cam-msg").textContent = "没识别到二维码，请靠近一点、保持对焦后重拍。";
+  } catch (err) { $("#cam-msg").textContent = "图片识别失败：" + (err.message || err.name); }
+};
+
+// ---------- B站 Toy 安全区 ----------
+function getToy() {
+  try { if (typeof toy !== "undefined") return toy; } catch (e) {}
+  try { return window.toy || (window.parent && window.parent.toy) || null; } catch (e) { return null; }
+}
+function applySA(st) {
+  const a = (st && st.safeArea) || {}, b = document.body.style;
+  b.paddingTop = (16 + (a.top || 0)) + "px";
+  b.paddingRight = (16 + (a.right || 0)) + "px";
+  b.paddingBottom = (16 + (a.bottom || 0)) + "px";
+  b.paddingLeft = (16 + (a.left || 0)) + "px";
+  $("#sa").textContent = `安全区：上 ${a.top || 0}　下 ${a.bottom || 0}　左 ${a.left || 0}　右 ${a.right || 0}`;
+}
+async function refreshSA() {
+  const t = getToy();
+  try { applySA(await t.getContainerState()); } catch (e) { $("#sa").textContent = "安全区读取失败：" + (e && (e.message || e.code) || e); }
+}
+function initSA(n = 0) {
+  const t = getToy();
+  if (!t || typeof t.getContainerState !== "function") {
+    if (n < 20) return setTimeout(() => initSA(n + 1), 250);
+    $("#sa").textContent = "未检测到 toy 对象，按普通网页布局";
+    return;
+  }
+  refreshSA();
+  try { t.onContainerChange(applySA); } catch (e) {}
+  window.addEventListener("resize", refreshSA);
+}
+initSA();
+loadJsQR().catch(() => {});
+
+render();
+</script>
+</body>
+</html>
